@@ -443,6 +443,7 @@ details.adm-fold > .adm-body { padding:0 16px 16px; }
   </div>
 
   <div id="bracketsView" style="display:none">
+    <div class="info info-b" id="p2Info" style="margin-bottom:12px;display:none"></div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:18px">
       <div class="card" id="bracketCol_P">
         <div class="card-ttl"><span>🏆 Tableau Principale</span></div>
@@ -455,6 +456,7 @@ details.adm-fold > .adm-body { padding:0 16px 16px; }
         <div id="bracketMatchList_C"></div>
       </div>
     </div>
+    <div style="margin-top:16px"><button class="btn btn-ghost btn-sm" onclick="printPhase2()">🖨 Imprimer la Phase 2</button></div>
     <button class="btn btn-b" id="btnGoFinal" style="margin-top:16px;display:none" onclick="goTo(5)">🥇 Voir le classement final →</button>
   </div>
 </div>
@@ -464,6 +466,7 @@ details.adm-fold > .adm-body { padding:0 16px 16px; }
 <div class="page" id="page5">
 <div class="wrap">
   <div class="sec-ttl">🥇 Classement Final</div>
+  <div style="margin-bottom:12px"><button class="btn btn-ghost btn-sm" onclick="printFinalRanking()">🖨 Imprimer le classement</button></div>
   <div id="finalRankingTable"></div>
 </div>
 </div>
@@ -1734,6 +1737,10 @@ function getPoolResult(matchId) { const d = ST.results[matchId] || {}; return { 
 
 window.setPoolResult = async function(matchId, f, v) {
   if (!isScorer()) return;
+  if (poolsLocked()) {
+    if (!isAdmin()) { refreshCurrentPage(); return; }
+    if (!confirm('🔒 La Phase 2 est déjà composée : modifier ce score ne recalcule PAS les tableaux (il faudra les recomposer). Continuer ?')) { refreshCurrentPage(); return; }
+  }
   const cur = ST.results[matchId] || { ga: '', gb: '' };
   cur[f] = v === '' ? '' : Math.max(0, Math.min(ST.cfg.scoreMax + 5, +v));
   ST.results[matchId] = cur;
@@ -1757,22 +1764,25 @@ function computeGroupStandings(groupId) {
     else         { stats[m.b].w++; stats[m.b].pts += 2; stats[m.a].l++; }
   });
   Object.values(stats).forEach(s => s.diff = s.bp - s.bc);
-  const list = Object.values(stats);
-  list.sort((a, b) => {
-    if (b.pts !== a.pts) return b.pts - a.pts;
-    const matchAB = ST.poolSchedule.find(m => m.group === groupId && ((m.a===a.id&&m.b===b.id)||(m.a===b.id&&m.b===a.id)));
-    if (matchAB) {
-      const r = getPoolResult(matchAB.matchId);
-      if (r.ga !== '' && r.gb !== '') {
-        const gaA = matchAB.a===a.id ? +r.ga : +r.gb;
-        const gaB = matchAB.a===b.id ? +r.ga : +r.gb;
-        if (gaA !== gaB) return gaB - gaA;
-      }
-    }
-    if (b.diff !== a.diff) return b.diff - a.diff;
-    return b.bp - a.bp;
-  });
-  return list;
+  // Classement : 1) victoires · 2) confrontation directe — mini-classement des victoires entre
+  // les seules équipes à égalité (réappliqué aux sous-égalités restantes) · 3) goal-average · 4) points marqués.
+  const matches = ST.poolSchedule.filter(m => m.group === groupId);
+  const breakTies = ids => {
+    if (ids.length < 2) return ids;
+    const mw = {}; ids.forEach(i => { mw[i] = 0; });
+    matches.forEach(m => {
+      if (!(m.a in mw) || !(m.b in mw)) return;
+      const r = getPoolResult(m.matchId);
+      if (r.ga === '' || r.gb === '' || +r.ga === +r.gb) return;
+      mw[+r.ga > +r.gb ? m.a : m.b]++;
+    });
+    const levels = [...new Set(ids.map(i => mw[i]))].sort((x, y) => y - x);
+    if (levels.length === 1) return ids.slice().sort((x, y) => (stats[y].diff - stats[x].diff) || (stats[y].bp - stats[x].bp));
+    return levels.flatMap(l => breakTies(ids.filter(i => mw[i] === l)));
+  };
+  const all = Object.values(stats);
+  const ptsLevels = [...new Set(all.map(x => x.pts))].sort((x, y) => y - x);
+  return ptsLevels.flatMap(p => breakTies(all.filter(x => x.pts === p).map(x => x.id))).map(id => stats[id]);
 }
 
 function isGroupDone(groupId) {
@@ -1874,7 +1884,13 @@ window.buildBrackets = async function() {
   if (!isAdmin()) return;
   if (!allPoolsDone()) { alert('Tous les matchs de poules doivent être terminés.'); return; }
   const p2mode = ST.cfg.phase2Mode || 'ladder';
-  if (!confirm('Composer la Phase 2 en « ' + p2ModeLabel(p2mode) + ' » ?')) return;
+  const already = poolsLocked();
+  if (!confirm(already ? '⚠️ Les tableaux existent déjà. Les recomposer en « ' + p2ModeLabel(p2mode) + ' » EFFACE tous les scores de la Phase 2. Continuer ?' : 'Composer la Phase 2 en « ' + p2ModeLabel(p2mode) + ' » ?')) return;
+  if (already) {
+    const oldIds = Object.keys(ST.results).filter(id => id.startsWith('br-') || id.startsWith('ko-'));
+    await Promise.all(oldIds.map(id => deleteDoc(doc(db, 'petanque_results', id)).catch(() => {})));
+    oldIds.forEach(id => { delete ST.results[id]; });
+  }
   const rank1 = [], rank2 = [], rest = [];
   ST.groups.forEach(g => {
     const st = computeGroupStandings(g.id);
@@ -2105,6 +2121,7 @@ function renderKoColumn(bk) {
   const listEl = document.getElementById('bracketMatchList_' + bk); if (!listEl) return;
   if (br.depth === 0) { listEl.innerHTML = `<div class="info info-g">🏆 ${tName(br.autoWinner)} — champion</div>`; return; }
   const t = Math.min(Math.max(1, ST.activeTour[bk] || 1), br.depth);
+  const sch = p2Schedule().map;
   const nm = x => x === KO_NONE ? '—' : (x == null ? '<span style="color:var(--muted);font-weight:400">À déterminer</span>' : tName(x));
   const html = koListMatches(bk, t).map(m => {
     const isBye = m.a === KO_NONE || m.b === KO_NONE;
@@ -2119,7 +2136,7 @@ function renderKoColumn(bk) {
     const setB = `setKoResult('${bk}','${m.r}',${m.idx},'gb',this.value)`;
     const mid = isBye ? '<span style="font-size:12px;color:var(--muted)">Qualifié direct</span>' : scoreInputHTML(r.ga, r.gb, setA, setB, !isScorer() || !ready);
     return `<div style="background:var(--s1);border:1px solid ${done ? (ecartOk ? 'var(--grn)' : 'var(--ylw)') : 'var(--bdr)'};border-radius:10px;padding:10px 14px;margin-bottom:8px">
-      <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">${label}${warn}</div>
+      <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px"><span>${label}${warn}</span><span>${schedTxt(sch, bk + '|' + m.r + '|' + m.idx)}</span></div>
       <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
         <div style="flex:1;font-weight:600">${nm(m.a)}</div>
         ${mid}
@@ -2164,6 +2181,119 @@ function koFinalRanking(bk, offset, label) {
 }
 // <<KO-END>>
 
+// <<P2-START>>
+// ═══════════════════════════════════════════════════════════
+// PHASE 2 — HORAIRES ET TERRAINS PRÉVUS (indicatifs, calculés à partir de la structure)
+// Chaque tour de la phase 2 regroupe les matchs de Principale puis de Consolante,
+// répartis sur les terrains par vagues, comme en phase 1. Rien n'est stocké.
+// ═══════════════════════════════════════════════════════════
+function poolsLocked() { return ST.phase === 'bracket' || ST.phase === 'done'; }
+
+// Formule « classement complet » : une case porte-t-elle structurellement une équipe ?
+function consPresent(bk, ref) {
+  const br = ST.brackets[bk];
+  if (ref.type === 'seed') return br.slots[ref.i] != null;
+  const refs = consNodeRefs(bk, ref.path);
+  const a = consPresent(bk, refs[ref.idx * 2]), b = consPresent(bk, refs[ref.idx * 2 + 1]);
+  return ref.type === 'winner' ? (a || b) : (a && b);
+}
+
+function p2Start() {
+  const c = ST.cfg;
+  let t = c.start || '09:00';
+  if (ST.poolSchedule.length) t = addMinutes(ST.poolSchedule[ST.poolSchedule.length - 1].time, (+c.mt || 45) + (+c.tt || 0));
+  (c.pauses || []).filter(p => p.mode === 'betweenPhases').forEach(p => { t = addMinutes(t, +p.min || 0); });
+  return t;
+}
+
+function p2RoundsPlan() {
+  const rounds = [];
+  ['P', 'C'].forEach(bk => {
+    const br = ST.brackets[bk]; if (!br || !br.teamCount || br.depth === 0) return;
+    for (let t = 1; t <= br.depth; t++) {
+      rounds[t - 1] = rounds[t - 1] || [];
+      if (br.mode === 'direct') {
+        if (t === br.depth && br.thirdPlace && br.depth >= 2 && koMatchReal(bk, br.depth - 1, 0) && koMatchReal(bk, br.depth - 1, 1)) rounds[t - 1].push(bk + '|T|0');
+        const n = Math.pow(2, br.depth - t);
+        for (let i = 0; i < n; i++) if (koMatchReal(bk, t, i)) rounds[t - 1].push(bk + '|' + t + '|' + i);
+      } else {
+        consCohortPaths(t - 1).forEach(path => {
+          const refs = consNodeRefs(bk, path);
+          for (let i = 0; i < refs.length / 2; i++) if (consPresent(bk, refs[2 * i]) && consPresent(bk, refs[2 * i + 1])) rounds[t - 1].push(bk + '|' + (path === '' ? 'R' : path) + '|' + i);
+        });
+      }
+    }
+  });
+  return rounds;
+}
+
+// Clé d'un match : « P|2|1 » (direct : tour|index, « T » = petite finale) ou « C|01|0 » (classement complet : chemin|index).
+function p2Schedule() {
+  const c = ST.cfg, courts = Math.max(1, +c.courts || 8), mt = +c.mt || 45, tt = +c.tt || 0;
+  const map = {}, start = p2Start();
+  let elapsed = 0;
+  p2RoundsPlan().forEach(list => {
+    if (!list || !list.length) return;
+    const waves = Math.ceil(list.length / courts);
+    for (let w = 0; w < waves; w++) {
+      const time = addMinutes(start, elapsed);
+      list.slice(w * courts, (w + 1) * courts).forEach((key, ci) => { map[key] = { time, court: ci + 1 }; });
+      elapsed += mt + tt;
+    }
+  });
+  return { map, start, end: addMinutes(start, Math.max(0, elapsed - tt)) };
+}
+
+function schedTxt(map, key) { const s = map[key]; return s ? 'T' + s.court + ' · ' + s.time : ''; }
+
+function renderP2Info() {
+  const el = document.getElementById('p2Info'); if (!el) return;
+  const sc = p2Schedule();
+  if (!Object.keys(sc.map).length) { el.style.display = 'none'; return; }
+  el.style.display = '';
+  el.innerHTML = `🕒 Phase 2 prévue de <strong>${sc.start}</strong> à <strong>${sc.end}</strong> — terrains et horaires indicatifs, calculés à partir de la fin prévue de la phase 1.`;
+}
+
+// ═══ IMPRESSION : PHASE 2 ET CLASSEMENT FINAL ═══
+function openPrintWindow(title, body) {
+  const win = window.open('', '_blank');
+  if (!win) { alert('Autorisez les fenêtres pop-up pour imprimer.'); return; }
+  win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>' + title + '</title><style>body{margin:16px;font-family:sans-serif;font-size:12px}table{border-collapse:collapse;width:100%;margin-bottom:12px}th,td{border:1px solid #444;padding:6px;text-align:left}th{background:#eee}h2,h3{margin:8px 0}tr{page-break-inside:avoid}.sc{width:44px;text-align:center;font-weight:700}@media print{.noprint{display:none}}</style></head><body>' + body + '<div class="noprint" style="margin-top:12px"><button onclick="window.print()">🖨 Imprimer</button></div></body></html>');
+  win.document.close();
+}
+
+window.printPhase2 = function() {
+  const sc = p2Schedule(), keys = Object.keys(sc.map);
+  if (!keys.length) { alert('Les tableaux ne sont pas encore composés.'); return; }
+  const nm = x => (x == null ? '<em>à déterminer</em>' : x === KO_NONE ? '—' : tName(x));
+  const rows = keys.map(key => {
+    const [bk, mid, idxS] = key.split('|'), idx = +idxS, br = ST.brackets[bk];
+    let a, b, r, stage;
+    if (br.mode === 'direct') {
+      const rr = mid === 'T' ? 'T' : +mid, o = koOutcome(bk, rr, idx);
+      a = o.a; b = o.b; r = koResult(bk, rr, idx);
+      stage = koRoundLabel(bk, rr) + (rr !== 'T' && Math.pow(2, br.depth - rr) > 1 ? ' · M' + (idx + 1) : '');
+    } else {
+      const path = mid === 'R' ? '' : mid, t = consMatchTeams(bk, path, idx);
+      a = t.a; b = t.b; r = consMatchResult(bk, path, idx);
+      stage = consGroupLabel(bk, path) + ' · M' + (idx + 1);
+    }
+    const sa = r.ga === '' ? '&nbsp;' : r.ga, sb = r.gb === '' ? '&nbsp;' : r.gb;
+    return `<tr><td>${sc.map[key].time}</td><td>${sc.map[key].court}</td><td>${bk === 'P' ? 'Principale' : 'Consolante'}</td><td>${stage}</td><td>${nm(a)}</td><td class="sc">${sa}</td><td class="sc">${sb}</td><td style="text-align:right">${nm(b)}</td></tr>`;
+  }).join('');
+  const body = `<h2>${ST.cfg.name}</h2><h3>Phase 2 — ${p2ModeLabel(currentP2Mode())}</h3><p>Horaires et terrains indicatifs (${sc.start} → ${sc.end}) · Score gagnant : ${ST.cfg.scoreMax} pts · Écart : ${ST.cfg.ecart} pts</p>
+    <table><tr><th>Heure</th><th>Terrain</th><th>Tableau</th><th>Match</th><th>Équipe A</th><th>Score A</th><th>Score B</th><th>Équipe B</th></tr>${rows}</table>`;
+  openPrintWindow('Phase 2', body);
+};
+
+window.printFinalRanking = function() {
+  const ranking = computeFinalRanking();
+  if (!ranking.length) { alert('Le classement final n\'est pas encore disponible.'); return; }
+  const rows = ranking.map(r => `<tr><td><strong>${r.place}</strong>${r.tie ? ' ex æquo' : ''}</td><td>${tName(r.teamId)}</td><td>${tObj(r.teamId)?.p1 || ''} · ${tObj(r.teamId)?.p2 || ''}</td><td>${tClub(r.teamId)}</td><td>${r.label}</td></tr>`).join('');
+  openPrintWindow('Classement final', `<h2>${ST.cfg.name}</h2><h3>Classement final</h3><table><tr><th>Place</th><th>Équipe</th><th>Joueurs</th><th>Club</th><th>Tableau</th></tr>${rows}</table>`);
+};
+// <<P2-END>>
+
 
 // ═══════════════════════════════════════════════════════════
 // MOTEUR DE TABLEAU AVEC MATCHS DE CLASSEMENT COMPLETS
@@ -2204,13 +2334,17 @@ function consResolveRef(bracket, ref) {
   const br = ST.brackets[bracket];
   if (ref.type === 'seed') return br.slots[ref.i] ?? null;
   const refs = consNodeRefs(bracket, ref.path);
-  const a = consResolveRef(bracket, refs[ref.idx * 2]);
-  const b = consResolveRef(bracket, refs[ref.idx * 2 + 1]);
-  if (a == null && b == null) return null;
-  if (a == null) return ref.type === 'winner' ? b : null;
-  if (b == null) return ref.type === 'winner' ? a : null;
+  const ra = refs[ref.idx * 2], rb = refs[ref.idx * 2 + 1];
+  const pa = consPresent(bracket, ra), pb = consPresent(bracket, rb);
+  // Une équipe n'avance « sans jouer » que si son adversaire n'existe vraiment pas (exempt) ;
+  // si l'adversaire existe mais n'est pas encore connu, on attend (null).
+  if (!pa && !pb) return null;
+  if (!pa) return ref.type === 'winner' ? consResolveRef(bracket, rb) : null;
+  if (!pb) return ref.type === 'winner' ? consResolveRef(bracket, ra) : null;
+  const a = consResolveRef(bracket, ra), b = consResolveRef(bracket, rb);
+  if (a == null || b == null) return null;
   const r = consMatchResult(bracket, ref.path, ref.idx);
-  if (r.ga === '' || r.gb === '') return null;
+  if (r.ga === '' || r.gb === '' || +r.ga === +r.gb) return null;
   const aWon = +r.ga > +r.gb;
   if (ref.type === 'winner') return aWon ? a : b;
   return aWon ? b : a;
@@ -2266,10 +2400,11 @@ function isConsTourDone(bracket, tour) {
     const refs = consNodeRefs(bracket, path);
     const n = refs.length / 2;
     for (let idx = 0; idx < n; idx++) {
+      if (!consPresent(bracket, refs[2 * idx]) || !consPresent(bracket, refs[2 * idx + 1])) continue;
       const { a, b } = consMatchTeams(bracket, path, idx);
-      if (a == null || b == null) continue;
+      if (a == null || b == null) return false;
       const r = consMatchResult(bracket, path, idx);
-      if (r.ga === '' || r.gb === '') return false;
+      if (r.ga === '' || r.gb === '' || +r.ga === +r.gb) return false;
     }
   }
   return true;
@@ -2355,7 +2490,7 @@ function poolMatchCardHTML(m) {
     </div>
     <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
       <div style="flex:1;font-weight:600">${tName(m.a)}</div>
-      ${scoreInputHTML(r.ga, r.gb, `setPoolResult('${m.matchId}','ga',this.value)`, `setPoolResult('${m.matchId}','gb',this.value)`, !isScorer())}
+      ${scoreInputHTML(r.ga, r.gb, `setPoolResult('${m.matchId}','ga',this.value)`, `setPoolResult('${m.matchId}','gb',this.value)`, !isScorer() || (poolsLocked() && !isAdmin()))}
       <div style="flex:1;font-weight:600;text-align:right">${tName(m.b)}</div>
     </div>
   </div>`;
@@ -2380,7 +2515,8 @@ function renderPoolsView() {
   renderPoolsRoundTabs();
   const el = document.getElementById('poolMatchListEl'); if (!el) return;
   const matches = ST.poolSchedule.filter(m => m.round === ST.activePoolRound).sort((a, b) => a.court - b.court);
-  el.innerHTML = matches.map(poolMatchCardHTML).join('') || '<div class="info info-b">Aucun match pour ce tour.</div>';
+  const lockMsg = poolsLocked() ? '<div class="info info-b" style="margin-bottom:10px">🔒 Phase 2 composée : les scores de poule sont verrouillés' + (isAdmin() ? ' (modifiables par l\'admin avec confirmation ; les tableaux ne sont pas recalculés).' : '.') + '</div>' : '';
+  el.innerHTML = lockMsg + (matches.map(poolMatchCardHTML).join('') || '<div class="info info-b">Aucun match pour ce tour.</div>');
   renderPoolStandingsPanel();
 }
 
@@ -2452,26 +2588,29 @@ function renderBracketColumn(bracket, title) {
     const t = Math.min(Math.max(1, ST.activeTour[bracket] || 1), br.depth);
     const paths = consCohortPaths(t - 1);
     let html = '';
+    const sch = p2Schedule().map;
     paths.forEach(path => {
       const refs = consNodeRefs(bracket, path);
       const n = refs.length / 2;
       const groupLabel = consGroupLabel(bracket, path);
       for (let idx = 0; idx < n; idx++) {
         const { a, b } = consMatchTeams(bracket, path, idx);
-        if (a == null && b == null) continue;
+        const pA = consPresent(bracket, refs[2 * idx]), pB = consPresent(bracket, refs[2 * idx + 1]);
+        if (!pA && !pB) continue;
         const r = consMatchResult(bracket, path, idx);
-        const done = r.ga !== '' && r.gb !== '';
-        const isBye = (a == null || b == null);
+        const isBye = !pA || !pB;
+        const ready = !isBye && a != null && b != null;
+        const done = ready && r.ga !== '' && r.gb !== '' && +r.ga !== +r.gb;
         const ecartOk = done && Math.abs(+r.ga - +r.gb) >= ST.cfg.ecart;
         const warn = done && !ecartOk ? `<span style="color:var(--ylw);font-size:11px"> ⚠</span>` : '';
         const setA = `setConsResult('${bracket}','${path}',${idx},'ga',this.value)`;
         const setB = `setConsResult('${bracket}','${path}',${idx},'gb',this.value)`;
         html += `<div style="background:var(--s1);border:1px solid ${isBye ? 'var(--bdr)' : (done?(ecartOk?'var(--grn)':'var(--ylw)'):'var(--bdr)')};border-radius:10px;padding:10px 14px;margin-bottom:8px">
-          <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">${groupLabel} · Match ${idx + 1}${warn}</div>
+          <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px"><span>${groupLabel} · Match ${idx + 1}${warn}</span><span>${schedTxt(sch, bracket + '|' + (path === '' ? 'R' : path) + '|' + idx)}</span></div>
           <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
-            <div style="flex:1;font-weight:600">${a ? tName(a) : '—'}</div>
-            ${isBye ? '<span style="font-size:12px;color:var(--muted)">Qualifié direct</span>' : scoreInputHTML(r.ga, r.gb, setA, setB, !isScorer())}
-            <div style="flex:1;font-weight:600;text-align:right">${b ? tName(b) : '—'}</div>
+            <div style="flex:1;font-weight:600">${a ? tName(a) : (pA ? '<span style="color:var(--muted);font-weight:400">À déterminer</span>' : '—')}</div>
+            ${isBye ? '<span style="font-size:12px;color:var(--muted)">Qualifié direct</span>' : scoreInputHTML(r.ga, r.gb, setA, setB, !isScorer() || !ready)}
+            <div style="flex:1;font-weight:600;text-align:right">${b ? tName(b) : (pB ? '<span style="color:var(--muted);font-weight:400">À déterminer</span>' : '—')}</div>
           </div>
         </div>`;
       }
@@ -2482,7 +2621,7 @@ function renderBracketColumn(bracket, title) {
   if (listEl) listEl.innerHTML = body;
 }
 
-function renderBracketsView() { renderBracketColumn('P', 'Principale'); renderBracketColumn('C', 'Consolante'); }
+function renderBracketsView() { renderP2Info(); renderBracketColumn('P', 'Principale'); renderBracketColumn('C', 'Consolante'); }
 
 window.setPage4View = function(v) {
   ST.page4View = v;
@@ -2810,6 +2949,7 @@ function getTVScreens() {
   ['P', 'C'].forEach(bk => {
     const br = ST.brackets[bk]; if (!br || !br.teamCount) return;
     const label = bk === 'P' ? 'Principale' : 'Consolante';
+    const schedMap = p2Schedule().map;
     if (br.depth === 0) { screens.push({ key: 'auto-' + bk, kind: 'matches', title: `🏆 ${label}`, render: () => `<div class="tv-empty">${tName(br.autoWinner)} championne.</div>` }); return; }
     for (let t = 1; t <= br.depth; t++) {
       const flat = [];
@@ -2818,7 +2958,8 @@ function getTVScreens() {
         koListMatches(bk, t).filter(m => m.a !== KO_NONE && m.b !== KO_NONE).forEach(m => {
           const r = koResult(bk, m.r, m.idx);
           const multi = m.r !== 'T' && Math.pow(2, br.depth - m.r) > 1;
-          flat.push({ label: label + ' · ' + koRoundLabel(bk, m.r) + (multi ? ' · M' + (m.idx + 1) : ''), time: '', aId: m.a, bId: m.b, aPending: m.a == null, bPending: m.b == null, r, done: (r.ga !== '' && r.gb !== ''), isLive: t === ST.activeTour[bk] });
+          const sc = schedMap[bk + '|' + m.r + '|' + m.idx] || {};
+          flat.push({ label: label + ' · ' + koRoundLabel(bk, m.r) + (multi ? ' · M' + (m.idx + 1) : '') + (sc.court ? ' · T' + sc.court : ''), time: sc.time || '', aId: m.a, bId: m.b, aPending: m.a == null, bPending: m.b == null, r, done: (r.ga !== '' && r.gb !== ''), isLive: t === ST.activeTour[bk] });
         });
       } else consCohortPaths(t - 1).forEach(path => {
         const refs = consNodeRefs(bk, path);
@@ -2826,9 +2967,11 @@ function getTVScreens() {
         const groupLabel = consGroupLabel(bk, path);
         for (let idx = 0; idx < n; idx++) {
           const { a, b } = consMatchTeams(bk, path, idx);
-          if (a == null && b == null) continue;
+          const pA = consPresent(bk, refs[2 * idx]), pB = consPresent(bk, refs[2 * idx + 1]);
+          if (!pA && !pB) continue;
           const r = consMatchResult(bk, path, idx);
-          flat.push({ label: label + ' · ' + groupLabel + ' · M' + (idx + 1), time: '', aId: a, bId: b, r, done: (r.ga !== '' && r.gb !== ''), isLive: t === ST.activeTour[bk] });
+          const sc = schedMap[bk + '|' + (path === '' ? 'R' : path) + '|' + idx] || {};
+          flat.push({ label: label + ' · ' + groupLabel + ' · M' + (idx + 1) + (sc.court ? ' · T' + sc.court : ''), time: sc.time || '', aId: a, bId: b, aPending: a == null && pA, bPending: b == null && pB, r, done: (r.ga !== '' && r.gb !== ''), isLive: t === ST.activeTour[bk] });
         }
       });
       const pageCount = Math.max(1, Math.ceil(flat.length / TV_PAGE_SIZE));
