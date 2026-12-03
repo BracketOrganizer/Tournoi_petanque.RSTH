@@ -367,13 +367,24 @@ details.adm-fold > .adm-body { padding:0 16px 16px; }
       <div><label>Écart minimum pour victoire (pts)</label><input type="number" id="cfgEcart" min="1" max="3" onchange="onCfgChange()"></div>
     </div>
   </div>
+  <div class="card">
+    <div class="card-ttl">🏆 Formule de la Phase 2</div>
+    <div class="field-grid">
+      <div><label>Choix par défaut (modifiable au moment de composer les tableaux)</label>
+        <select id="cfgPhase2Mode" onchange="onCfgChange()">
+          <option value="ladder">Tableaux avec matchs de classement (formule actuelle)</option>
+          <option value="direct">Élimination directe jusqu'à la finale</option>
+          <option value="directThird">Élimination directe + petite finale (3e place)</option>
+        </select>
+      </div>
+    </div>
+  </div>
   <div id="cfgSummary"></div>
   <div class="card">
     <div class="card-ttl">📜 Format du tournoi</div>
     <div style="font-size:13px;line-height:1.8;color:var(--ink2)">
       <strong>Phase 1 — Poules de 4 :</strong> chaque équipe affronte toutes les autres de son groupe.<br>
-      <strong>Phase 2 — Qualification :</strong> les 1ers et 2es → Principale ; les 3es et 4es → Consolante.<br>
-      <strong>Classement final :</strong> tableau Principale en tête, puis Consolante.
+      <span id="fmtPhase2Text"></span>
     </div>
   </div>
   <button class="btn btn-b" onclick="saveCfgAndNext()">Suivant : Équipes →</button>
@@ -418,7 +429,14 @@ details.adm-fold > .adm-body { padding:0 16px 16px; }
     <div class="card" style="margin-top:18px">
       <div class="card-ttl">
         <span>📊 Classements des groupes</span>
-        <button class="btn btn-b btn-xs" id="buildBracketsBtn" data-role="admin" onclick="buildBrackets()">2️⃣ Composer les tableaux (Phase 2)</button>
+        <span data-role="admin">
+          <select id="p2ModeSel" onchange="setPhase2Mode(this.value)" style="width:auto;font-size:12px;padding:4px 8px;margin-right:6px" title="Formule de la Phase 2">
+            <option value="ladder">Tableaux + classement complet</option>
+            <option value="direct">Élimination directe</option>
+            <option value="directThird">Élim. directe + petite finale</option>
+          </select>
+          <button class="btn btn-b btn-xs" id="buildBracketsBtn" onclick="buildBrackets()">2️⃣ Composer les tableaux (Phase 2)</button>
+        </span>
       </div>
       <div id="poolStandingsPanel"></div>
     </div>
@@ -521,8 +539,7 @@ details.adm-fold > .adm-body { padding:0 16px 16px; }
       <strong>Format :</strong> doublettes (2 joueurs), score maximum <strong>13 points</strong> avec <strong>2 points d'écart minimum</strong>.<br>
       <strong>Phase 1 — Poules de 4 :</strong> chaque équipe rencontre toutes les autres de son groupe.<br>
       <strong>Classement :</strong> 1) Victoires · 2) Confrontation directe · 3) Goal-average · 4) Points marqués.<br>
-      <strong>Phase 2 :</strong> les 2 premiers → Principale ; les autres → Consolante.<br>
-      <strong>Classement final :</strong> Principale puis Consolante.
+      <span id="rulesPhase2Text"></span>
     </div>
   </div>
 </div>
@@ -643,6 +660,7 @@ const ST = {
     start: '09:00',
     scoreMax: 13,
     ecart: 2,
+    phase2Mode: 'ladder',   // 'ladder' (classement complet) | 'direct' | 'directThird' (élimination directe)
     pauses: []
   }
 };
@@ -1056,6 +1074,7 @@ function applyTournamentData(data) {
   ST.activeTour = data.activeTour || { P: 1, C: 1 };
   ST.registrationOpen = data.registrationOpen === true;
   ST.registrationMax = (data.registrationMax != null && data.registrationMax !== '') ? +data.registrationMax : null;
+  updateFormatTexts();
   updateRegistrationUI();
   refreshCurrentPage();
 }
@@ -1481,6 +1500,8 @@ function syncCfgForm() {
   set('cfgN', c.n); set('cfgCourts', c.courts);
   set('cfgMt', c.mt); set('cfgTt', c.tt); set('cfgStart', c.start);
   set('cfgScoreMax', c.scoreMax); set('cfgEcart', c.ecart);
+  set('cfgPhase2Mode', c.phase2Mode || 'ladder');
+  updateFormatTexts();
   renderPausesEditor();
   renderCfgSummary();
 }
@@ -1502,7 +1523,7 @@ function renderCfgSummary() {
     ${ICON_BOULE} <strong>${c.n}</strong> équipes · <strong>${numGroups}</strong> groupes de 4 ·
     <strong>${c.courts}</strong> terrains · partie ≈ <strong>${c.mt} min</strong> (+${c.tt} min) ·
     Score : <strong>${c.scoreMax} pts</strong> avec <strong>${c.ecart} pts d'écart</strong>${pauseTxt}<br>
-    📊 Phase 2 : <strong>${nPrincipale}</strong> en Principale · <strong>${nConsolante}</strong> en Consolante
+    📊 Phase 2 : <strong>${nPrincipale}</strong> en Principale · <strong>${nConsolante}</strong> en Consolante · <strong>${p2ModeLabel(c.phase2Mode || 'ladder')}</strong>
   </div>`;
 }
 
@@ -1555,7 +1576,9 @@ window.onCfgChange = function() {
   ST.cfg.start  = document.getElementById('cfgStart').value || '09:00';
   ST.cfg.scoreMax = Math.max(11, Math.min(25, +document.getElementById('cfgScoreMax').value || 13));
   ST.cfg.ecart  = Math.max(1,  Math.min(3, +document.getElementById('cfgEcart').value || 2));
-  renderCfgSummary();
+  const p2el = document.getElementById('cfgPhase2Mode');
+  if (p2el) ST.cfg.phase2Mode = ['ladder', 'direct', 'directThird'].includes(p2el.value) ? p2el.value : 'ladder';
+  renderCfgSummary(); updateFormatTexts();
   document.title = ST.cfg.name;
   const brandEl = document.getElementById('hdrBrandText'); if (brandEl) brandEl.innerHTML = ICON_BOULE + ' ' + ST.cfg.name;
 };
@@ -1850,23 +1873,297 @@ function buildBracketSeeds(seedsArray) {
 window.buildBrackets = async function() {
   if (!isAdmin()) return;
   if (!allPoolsDone()) { alert('Tous les matchs de poules doivent être terminés.'); return; }
+  const p2mode = ST.cfg.phase2Mode || 'ladder';
+  if (!confirm('Composer la Phase 2 en « ' + p2ModeLabel(p2mode) + ' » ?')) return;
   const rank1 = [], rank2 = [], rest = [];
   ST.groups.forEach(g => {
     const st = computeGroupStandings(g.id);
     st.forEach((s, rank) => {
-      const obj = { teamId: s.id, groupId: g.id };
+      const obj = { teamId: s.id, groupId: g.id, rank, perf: s };
       if (rank === 0) rank1.push(obj);
       else if (rank === 1) rank2.push(obj);
       else rest.push(obj);
     });
   });
-  const principaleSeeds = rank1.concat(rank2.slice().reverse());
-  const consolanteSeeds = rest;
-  ST.brackets = { P: buildBracketSeeds(principaleSeeds), C: buildBracketSeeds(consolanteSeeds) };
+  if (p2mode === 'ladder') {
+    const principaleSeeds = rank1.concat(rank2.slice().reverse());
+    const consolanteSeeds = rest;
+    ST.brackets = { P: buildBracketSeeds(principaleSeeds), C: buildBracketSeeds(consolanteSeeds) };
+  } else {
+    const third = p2mode === 'directThird';
+    ST.brackets = { P: buildDirectBracket(rank1.concat(rank2), third), C: buildDirectBracket(rest, third) };
+  }
   ST.phase = 'bracket'; ST.activeTour = { P: 1, C: 1 };
   await saveTournament({ brackets: ST.brackets, phase: 'bracket', activeTour: { P: 1, C: 1 } });
+  updateFormatTexts();
   goTo(4);
 };
+
+// <<KO-START>>
+// ═══════════════════════════════════════════════════════════
+// PHASE 2 — FORMULE « ÉLIMINATION DIRECTE »
+// Principale et Consolante se jouent en élimination directe :
+// le perdant est éliminé, jusqu'à la finale (+ petite finale en option).
+// Un tableau « direct » est reconnu par br.mode === 'direct'
+// (les anciens tableaux sans mode restent en formule « classement complet »).
+// ═══════════════════════════════════════════════════════════
+const KO_NONE = '__none__';   // case structurellement vide (exempt) — différent de null = équipe pas encore connue
+
+function p2ModeLabel(m) {
+  return m === 'direct' ? 'élimination directe'
+    : m === 'directThird' ? 'élimination directe + petite finale'
+    : 'tableaux avec matchs de classement';
+}
+
+function currentP2Mode() {
+  const b = ST.brackets && (ST.brackets.P || ST.brackets.C);
+  if (b) return b.mode === 'direct' ? (b.thirdPlace ? 'directThird' : 'direct') : 'ladder';
+  return ST.cfg.phase2Mode || 'ladder';
+}
+
+function updateFormatTexts() {
+  const m = currentP2Mode();
+  const common = 'les 1ers et 2es de chaque poule → Principale ; les autres → Consolante.';
+  let p2, fin;
+  if (m === 'ladder') {
+    p2 = common + ' Chaque tableau se joue avec matchs de classement : toutes les équipes jouent tous les tours.';
+    fin = 'Principale en tête, puis Consolante, place par place.';
+  } else {
+    p2 = common + ' Élimination directe dans chaque tableau : le perdant est éliminé, jusqu\'à la finale' + (m === 'directThird' ? ' (et la petite finale pour la 3e place).' : '.');
+    fin = 'Principale (vainqueur, finaliste, demi-finalistes…) puis Consolante ; les équipes éliminées au même tour sont classées ex æquo' + (m === 'directThird' ? ', sauf les 3e et 4e départagées par la petite finale.' : '.');
+  }
+  const html = `<strong>Phase 2 :</strong> ${p2}<br><strong>Classement final :</strong> ${fin}`;
+  ['fmtPhase2Text', 'rulesPhase2Text'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = html; });
+}
+
+window.setPhase2Mode = async function(v) {
+  if (!isAdmin()) return;
+  ST.cfg.phase2Mode = ['ladder', 'direct', 'directThird'].includes(v) ? v : 'ladder';
+  const ps = document.getElementById('cfgPhase2Mode'); if (ps) ps.value = ST.cfg.phase2Mode;
+  renderCfgSummary(); updateFormatTexts();
+  await saveTournament({ cfg: ST.cfg });
+};
+
+// Ordre standard des têtes de série dans un tableau de `size` cases : [1, size, ...]
+// (1 contre size, 2 contre size-1... ; 1 et 2 dans des moitiés opposées).
+function seedOrder(size) {
+  let o = [1];
+  while (o.length < size) { const n = o.length * 2; o = o.flatMap(s => [s, n + 1 - s]); }
+  return o;
+}
+
+// entries : [{ teamId, groupId, rank (0 = 1er de poule), perf (stats de poule) }]
+// Têtes de série : meilleur rang de poule d'abord (les 1ers avant les 2es…), puis
+// taux de victoire, goal-average et points marqués MOYENS par match (équitable entre
+// poules de tailles différentes), puis tirage au sort. Les exempts vont aux meilleures têtes.
+// Au 1er tour, deux équipes de la même poule ne se rencontrent pas (elles se sont déjà jouées).
+function buildDirectBracket(entries, thirdPlace) {
+  const N = entries.length;
+  if (N === 0) return null;
+  if (N === 1) return { slots: [entries[0].teamId], depth: 0, teamCount: 1, autoWinner: entries[0].teamId, mode: 'direct', thirdPlace: false };
+  const key = e => { const s = e.perf || {}, j = s.j || 1; return [e.rank, -(s.w || 0) / j, -(s.diff || 0) / j, -(s.bp || 0) / j]; };
+  const sorted = shuffle(entries).sort((x, y) => { const a = key(x), b = key(y); for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; });
+  sorted.forEach((e, i) => { e.seed = i + 1; });
+  const size = nextPow2(N), half = size / 2;
+  const cells = seedOrder(size).map(s => s <= N ? sorted[s - 1] : null);
+  const weakPos = p => (cells[2 * p].seed > cells[2 * p + 1].seed ? 2 * p : 2 * p + 1);
+  const strongPos = p => (weakPos(p) === 2 * p ? 2 * p + 1 : 2 * p);
+  const full = p => cells[2 * p] && cells[2 * p + 1];
+  for (let p = 0; p < half; p++) {
+    if (!full(p) || cells[2 * p].groupId !== cells[2 * p + 1].groupId) continue;
+    const wp = weakPos(p), sp = strongPos(p);
+    const cands = [];
+    for (let q = 0; q < half; q++) if (q !== p && full(q)) cands.push(q);
+    cands.sort((a, b) => Math.abs(a - p) - Math.abs(b - p));
+    for (const q of cands) {
+      const wq = weakPos(q), sq = strongPos(q);
+      if (cells[wp].groupId !== cells[sq].groupId && cells[wq].groupId !== cells[sp].groupId) {
+        const tmp = cells[wp]; cells[wp] = cells[wq]; cells[wq] = tmp; break;
+      }
+    }
+  }
+  const depth = Math.log2(size);
+  return { slots: cells.map(e => e ? e.teamId : null), depth, teamCount: N, mode: 'direct', thirdPlace: !!thirdPlace && depth >= 2 };
+}
+
+function koId(bk, r, idx) { return 'ko-' + bk + '-r' + r + '-m' + idx; }   // r = 1..depth, ou 'T' (petite finale)
+
+function koResult(bk, r, idx) {
+  const d = ST.results[koId(bk, r, idx)] || {};
+  return { ga: d.ga != null ? d.ga : '', gb: d.gb != null ? d.gb : '' };
+}
+
+// Équipes d'un match : id d'équipe, null (pas encore connue) ou KO_NONE (exempt).
+function koTeams(bk, r, idx) {
+  const br = ST.brackets[bk];
+  if (r === 'T') return { a: koOutcome(bk, br.depth - 1, 0).loser, b: koOutcome(bk, br.depth - 1, 1).loser };
+  if (r === 1) {
+    const x = br.slots[2 * idx], y = br.slots[2 * idx + 1];
+    return { a: x == null ? KO_NONE : x, b: y == null ? KO_NONE : y };
+  }
+  return { a: koOutcome(bk, r - 1, 2 * idx).winner, b: koOutcome(bk, r - 1, 2 * idx + 1).winner };
+}
+
+function koOutcome(bk, r, idx) {
+  const { a, b } = koTeams(bk, r, idx);
+  if (r === 'T' && (a === KO_NONE || b === KO_NONE)) return { a: KO_NONE, b: KO_NONE, winner: KO_NONE, loser: KO_NONE };   // pas de petite finale
+  if (a === KO_NONE && b === KO_NONE) return { a, b, winner: KO_NONE, loser: KO_NONE };
+  if (a === KO_NONE) return { a, b, winner: b, loser: KO_NONE };      // b peut être null (pas encore connu)
+  if (b === KO_NONE) return { a, b, winner: a, loser: KO_NONE };
+  if (a == null || b == null) return { a, b, winner: null, loser: null };
+  const res = koResult(bk, r, idx);
+  if (res.ga === '' || res.gb === '' || +res.ga === +res.gb) return { a, b, winner: null, loser: null };
+  const aWon = +res.ga > +res.gb;
+  return { a, b, winner: aWon ? a : b, loser: aWon ? b : a };
+}
+
+// Structure (indépendante des scores) : une case porte-t-elle forcément une équipe ?
+function koSlotPresent(bk, r, idx) {
+  const br = ST.brackets[bk];
+  if (r === 0) return br.slots[idx] != null;
+  return koSlotPresent(bk, r - 1, 2 * idx) || koSlotPresent(bk, r - 1, 2 * idx + 1);
+}
+function koMatchReal(bk, r, idx) { return koSlotPresent(bk, r - 1, 2 * idx) && koSlotPresent(bk, r - 1, 2 * idx + 1); }
+
+function koRoundLabel(bk, r, plural) {
+  const br = ST.brackets[bk];
+  if (r === 'T') return 'Petite finale (3e place)';
+  const left = Math.pow(2, br.depth - r + 1);   // équipes encore en lice à ce tour
+  const names = { 2: ['Finale', 'Finale'], 4: ['Demi-finale', 'Demi-finales'], 8: ['Quart de finale', 'Quarts de finale'], 16: ['8e de finale', '8es de finale'], 32: ['16e de finale', '16es de finale'], 64: ['32e de finale', '32es de finale'] };
+  const n = names[left];
+  return n ? n[plural ? 1 : 0] : 'Tour ' + r;
+}
+
+// Matchs affichables d'un tour (la petite finale est jouée avec la finale).
+function koListMatches(bk, t) {
+  const br = ST.brackets[bk], out = [];
+  const n = Math.pow(2, br.depth - t);
+  for (let idx = 0; idx < n; idx++) {
+    const o = koOutcome(bk, t, idx);
+    if (o.a === KO_NONE && o.b === KO_NONE) continue;
+    out.push({ r: t, idx, a: o.a, b: o.b });
+  }
+  if (t === br.depth && br.thirdPlace && br.depth >= 2) {
+    const o = koOutcome(bk, 'T', 0);
+    if (o.a !== KO_NONE && o.b !== KO_NONE) out.unshift({ r: 'T', idx: 0, a: o.a, b: o.b });
+  }
+  return out;
+}
+
+function isKoTourDone(bk, t) {
+  return koListMatches(bk, t).every(m => {
+    if (m.a === KO_NONE || m.b === KO_NONE) return true;
+    if (m.a == null || m.b == null) return false;
+    const r = koResult(bk, m.r, m.idx);
+    return r.ga !== '' && r.gb !== '' && +r.ga !== +r.gb;
+  });
+}
+
+function koDownstreamHasScore(bk, r, idx) {
+  if (r === 'T') return false;
+  const br = ST.brackets[bk];
+  const has = (rr, ii) => { const x = koResult(bk, rr, ii); return x.ga !== '' || x.gb !== ''; };
+  if (r < br.depth && has(r + 1, Math.floor(idx / 2))) return true;
+  if (br.thirdPlace && r === br.depth - 1 && has('T', 0)) return true;
+  return false;
+}
+
+window.setKoResult = async function(bk, r, idx, f, v) {
+  if (!isScorer()) return;
+  const rr = r === 'T' ? 'T' : +r;
+  const id = koId(bk, rr, idx);
+  const old = ST.results[id] ? { ...ST.results[id] } : null;
+  const cur = old ? { ...old } : { ga: '', gb: '' };
+  cur[f] = v === '' ? '' : Math.max(0, Math.min(ST.cfg.scoreMax + 5, +v));
+  const before = koOutcome(bk, rr, idx);
+  ST.results[id] = cur;
+  const after = koOutcome(bk, rr, idx);
+  const changed = before.winner && before.winner !== KO_NONE && (before.winner !== after.winner || before.loser !== after.loser);
+  if (changed && koDownstreamHasScore(bk, rr, idx)) {
+    if (!confirm('⚠️ Ce changement modifie l\'équipe qualifiée pour le tour suivant, dont le score est déjà saisi. Continuer ?')) {
+      if (old) ST.results[id] = old; else delete ST.results[id];
+      refreshCurrentPage(); return;
+    }
+  }
+  await saveResult(id, cur.ga, cur.gb, false);
+  refreshCurrentPage();
+};
+
+function renderKoTabs(bk) {
+  const el = document.getElementById('bracketRoundTabs_' + bk); if (!el) return;
+  const br = ST.brackets[bk]; let html = '';
+  for (let t = 1; t <= br.depth; t++) {
+    const lbl = (t === br.depth && br.thirdPlace && br.depth >= 2) ? 'Finales' : koRoundLabel(bk, t, true);
+    html += `<button class="rtab ${ST.activeTour[bk] === t ? 'rtab-active' : ''}" onclick="setBracketRound('${bk}',${t})">${lbl} ${isKoTourDone(bk, t) ? '✓' : ''}</button>`;
+  }
+  el.innerHTML = html;
+}
+
+function renderKoColumn(bk) {
+  const br = ST.brackets[bk];
+  renderKoTabs(bk);
+  const listEl = document.getElementById('bracketMatchList_' + bk); if (!listEl) return;
+  if (br.depth === 0) { listEl.innerHTML = `<div class="info info-g">🏆 ${tName(br.autoWinner)} — champion</div>`; return; }
+  const t = Math.min(Math.max(1, ST.activeTour[bk] || 1), br.depth);
+  const nm = x => x === KO_NONE ? '—' : (x == null ? '<span style="color:var(--muted);font-weight:400">À déterminer</span>' : tName(x));
+  const html = koListMatches(bk, t).map(m => {
+    const isBye = m.a === KO_NONE || m.b === KO_NONE;
+    const ready = !isBye && m.a != null && m.b != null;
+    const r = koResult(bk, m.r, m.idx);
+    const done = ready && r.ga !== '' && r.gb !== '' && +r.ga !== +r.gb;
+    const ecartOk = done && Math.abs(+r.ga - +r.gb) >= ST.cfg.ecart;
+    const warn = done && !ecartOk ? `<span style="color:var(--ylw);font-size:11px"> ⚠ écart &lt; ${ST.cfg.ecart} pts</span>` : '';
+    const multi = m.r !== 'T' && Math.pow(2, br.depth - m.r) > 1;
+    const label = koRoundLabel(bk, m.r) + (multi ? ' · Match ' + (m.idx + 1) : '');
+    const setA = `setKoResult('${bk}','${m.r}',${m.idx},'ga',this.value)`;
+    const setB = `setKoResult('${bk}','${m.r}',${m.idx},'gb',this.value)`;
+    const mid = isBye ? '<span style="font-size:12px;color:var(--muted)">Qualifié direct</span>' : scoreInputHTML(r.ga, r.gb, setA, setB, !isScorer() || !ready);
+    return `<div style="background:var(--s1);border:1px solid ${done ? (ecartOk ? 'var(--grn)' : 'var(--ylw)') : 'var(--bdr)'};border-radius:10px;padding:10px 14px;margin-bottom:8px">
+      <div style="font-size:11px;color:var(--muted);display:flex;justify-content:space-between">${label}${warn}</div>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:6px">
+        <div style="flex:1;font-weight:600">${nm(m.a)}</div>
+        ${mid}
+        <div style="flex:1;font-weight:600;text-align:right">${nm(m.b)}</div>
+      </div>
+    </div>`;
+  }).join('');
+  listEl.innerHTML = html || '<div class="info info-b">Aucun match à ce tour.</div>';
+}
+
+// Classement d'un tableau direct : vainqueur, finaliste, (petite finale), puis les éliminés
+// de chaque tour en ex æquo. `offset` = nombre d'équipes classées avant ce tableau.
+function koFinalRanking(bk, offset, label) {
+  const br = ST.brackets[bk], out = [];
+  if (!br || !br.teamCount) return out;
+  if (br.depth === 0) { out.push({ place: offset + 1, teamId: br.autoWinner, label }); return out; }
+  const d = br.depth; let cursor = offset + 1;
+  const fin = koOutcome(bk, d, 0);
+  if (fin.winner && fin.winner !== KO_NONE) out.push({ place: cursor, teamId: fin.winner, label });
+  cursor++;
+  if (fin.loser && fin.loser !== KO_NONE) out.push({ place: cursor, teamId: fin.loser, label });
+  cursor++;
+  for (let r = d - 1; r >= 1; r--) {
+    const n = Math.pow(2, d - r);
+    const losers = []; let real = 0;
+    for (let i = 0; i < n; i++) {
+      if (!koMatchReal(bk, r, i)) continue;
+      real++;
+      const o = koOutcome(bk, r, i);
+      if (o.loser && o.loser !== KO_NONE) losers.push(o.loser);
+    }
+    if (r === d - 1 && br.thirdPlace && real === 2) {
+      const t = koOutcome(bk, 'T', 0);
+      if (t.winner && t.winner !== KO_NONE) out.push({ place: cursor, teamId: t.winner, label });
+      if (t.loser && t.loser !== KO_NONE) out.push({ place: cursor + 1, teamId: t.loser, label });
+    } else {
+      losers.forEach(id => out.push({ place: cursor, teamId: id, label, tie: real > 1 }));
+    }
+    cursor += real;
+  }
+  return out;
+}
+// <<KO-END>>
+
 
 // ═══════════════════════════════════════════════════════════
 // MOTEUR DE TABLEAU AVEC MATCHS DE CLASSEMENT COMPLETS
@@ -1986,6 +2283,7 @@ function computeFinalRanking() {
   ['P', 'C'].forEach(bk => {
     const br = ST.brackets[bk]; if (!br || !br.teamCount) return;
     const label = bk === 'P' ? 'Principale' : 'Consolante';
+    if (br.mode === 'direct') { koFinalRanking(bk, baseOffset, label).forEach(r => ranking.push(r)); baseOffset += br.teamCount; return; }
     let leaves;
     if (br.depth === 0) leaves = [{ team: br.autoWinner }];
     else leaves = consCohortPaths(br.depth).map(p => ({ team: consLeafTeam(bk, p) }));
@@ -2001,7 +2299,7 @@ function renderFinalPage() {
   const ranking = computeFinalRanking();
   if (!ranking.length) { el.innerHTML = '<div class="info info-b">Le classement final s\'affichera une fois la phase 2 lancée.</div>'; return; }
   const med = ['🥇', '🥈', '🥉'];
-  const podium = ranking.slice(0, 3);
+  const podium = ranking.filter(r => r.place <= 3);
   el.innerHTML = `
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:20px">
       ${podium.map(r => `<div style="background:var(--s1);border:2px solid var(--brand);border-radius:12px;padding:16px;text-align:center">
@@ -2019,7 +2317,7 @@ function renderFinalPage() {
         <th style="text-align:left;padding:8px">Tableau</th>
       </tr></thead>
       <tbody>${ranking.map(r => `<tr style="border-bottom:1px solid var(--bdr)">
-        <td style="padding:8px;font-weight:700">${r.place}${r.place <= 3 ? med[r.place - 1] : ''}</td>
+        <td style="padding:8px;font-weight:700">${r.place}${r.place <= 3 ? med[r.place - 1] : ''}${r.tie ? ' <span style="font-size:11px;font-weight:400;color:var(--muted)">ex æquo</span>' : ''}</td>
         <td style="padding:8px;font-weight:600">${tName(r.teamId)}</td>
         <td style="padding:8px;font-size:12px;color:var(--muted)">${tObj(r.teamId)?.p1} · ${tObj(r.teamId)?.p2}</td>
         <td style="padding:8px;font-size:12px;color:var(--muted)">${tClub(r.teamId)}</td>
@@ -2088,6 +2386,8 @@ function renderPoolsView() {
 
 function renderPoolStandingsPanel() {
   const el = document.getElementById('poolStandingsPanel'); if (!el) return;
+  const p2sel = document.getElementById('p2ModeSel');
+  if (p2sel && document.activeElement !== p2sel) p2sel.value = ST.cfg.phase2Mode || 'ladder';
   const btn = document.getElementById('buildBracketsBtn');
   if (btn) {
     const missing = ST.groups.reduce((sum, g) => sum + ST.poolSchedule.filter(m => m.group === g.id).filter(m => { const r = getPoolResult(m.matchId); return !(r.ga !== '' && r.gb !== ''); }).length, 0);
@@ -2143,6 +2443,7 @@ function renderBracketColumn(bracket, title) {
   const br = ST.brackets[bracket];
   const el = document.getElementById('bracketCol_' + bracket); if (!el) return;
   if (!br || !br.teamCount) { el.innerHTML = `<div class="info info-b">Aucune équipe.</div>`; return; }
+  if (br.mode === 'direct') { renderKoColumn(bracket); return; }
   renderBracketRoundTabs(bracket);
   let body = '';
   if (br.depth === 0) {
@@ -2460,7 +2761,7 @@ window.tvToggleFullscreen = () => { if (!document.fullscreenElement) document.do
 window.tvExit = () => { stopTVCycle(); if (USER_ROLE === 'spectator' || USER_ROLE === null) spectatorGoLive(4); else goTo(4); };
 
 function tvMatchRowHTML(m) {
-  const aName = m.aId ? tName(m.aId) : '<em>Exempt</em>', bName = m.bId ? tName(m.bId) : '<em>Exempt</em>';
+  const aName = m.aId ? tName(m.aId) : (m.aPending ? '<em>À déterminer</em>' : '<em>Exempt</em>'), bName = m.bId ? tName(m.bId) : (m.bPending ? '<em>À déterminer</em>' : '<em>Exempt</em>');
   const score = m.done ? `${m.r.ga} – ${m.r.gb}` : '–';
   return `<div class="tv-match-row ${m.isLive ? 'tv-match-live' : ''}">
     <div class="tv-match-meta"><span>${m.label}</span><span class="tv-match-time">${m.time || ''}</span></div>
@@ -2489,7 +2790,7 @@ function tvFinalRankingHTML() {
   if (!ranking.length) return '<div class="tv-empty">Le classement s\'affichera une fois la phase 2 lancée.</div>';
   return `<table class="tv-final-tbl"><thead><tr><th>Place</th><th>Équipe</th><th>Club</th></tr></thead>
     <tbody>${ranking.map(r => `<tr class="${r.place <= 3 ? 'tv-podium-' + r.place : ''}">
-      <td class="tv-place">${r.place === 1 ? '🥇' : r.place === 2 ? '🥈' : r.place === 3 ? '🥉' : r.place}</td>
+      <td class="tv-place">${r.place === 1 ? '🥇' : r.place === 2 ? '🥈' : r.place === 3 ? '🥉' : r.place}${r.tie ? ' <small style="opacity:.6">ex</small>' : ''}</td>
       <td class="tv-team-name">${tName(r.teamId)}</td>
       <td style="font-size:.7em;color:rgba(255,255,255,.6)">${tClub(r.teamId)}</td>
     </tr>`).join('')}</tbody>
@@ -2512,7 +2813,14 @@ function getTVScreens() {
     if (br.depth === 0) { screens.push({ key: 'auto-' + bk, kind: 'matches', title: `🏆 ${label}`, render: () => `<div class="tv-empty">${tName(br.autoWinner)} championne.</div>` }); return; }
     for (let t = 1; t <= br.depth; t++) {
       const flat = [];
-      consCohortPaths(t - 1).forEach(path => {
+      const tl = br.mode === 'direct' ? koRoundLabel(bk, t, true) : 'Tour ' + t;
+      if (br.mode === 'direct') {
+        koListMatches(bk, t).filter(m => m.a !== KO_NONE && m.b !== KO_NONE).forEach(m => {
+          const r = koResult(bk, m.r, m.idx);
+          const multi = m.r !== 'T' && Math.pow(2, br.depth - m.r) > 1;
+          flat.push({ label: label + ' · ' + koRoundLabel(bk, m.r) + (multi ? ' · M' + (m.idx + 1) : ''), time: '', aId: m.a, bId: m.b, aPending: m.a == null, bPending: m.b == null, r, done: (r.ga !== '' && r.gb !== ''), isLive: t === ST.activeTour[bk] });
+        });
+      } else consCohortPaths(t - 1).forEach(path => {
         const refs = consNodeRefs(bk, path);
         const n = refs.length / 2;
         const groupLabel = consGroupLabel(bk, path);
@@ -2526,7 +2834,7 @@ function getTVScreens() {
       const pageCount = Math.max(1, Math.ceil(flat.length / TV_PAGE_SIZE));
       for (let i = 0; i < pageCount; i++) {
         const page = flat.slice(i * TV_PAGE_SIZE, (i + 1) * TV_PAGE_SIZE);
-        screens.push({ key: 'br-' + bk + '-t' + t + '-' + i, kind: 'matches', title: pageCount > 1 ? `🏆 ${label} · Tour ${t} (${i + 1}/${pageCount})` : `🏆 ${label} · Tour ${t}`, render: () => tvMatchGridHTML(page) });
+        screens.push({ key: 'br-' + bk + '-t' + t + '-' + i, kind: 'matches', title: pageCount > 1 ? `🏆 ${label} · ${tl} (${i + 1}/${pageCount})` : `🏆 ${label} · ${tl}`, render: () => tvMatchGridHTML(page) });
       }
     }
   });
@@ -2577,6 +2885,7 @@ window.printPlanning = function() {
   win.document.close();
 };
 
+updateFormatTexts();
 console.log('✅ Application chargée');
 console.log('ℹ️ Pour être admin: ajoutez votre compte dans Firestore collection "users" avec role="admin"');
 </script>
